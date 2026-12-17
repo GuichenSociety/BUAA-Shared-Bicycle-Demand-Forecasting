@@ -106,11 +106,11 @@ python predict.py --config configs/timexer_bike.yaml --out submission.csv
 
 ## 👥 团队分工
 
-| 成员 | 学号 | 主要负责内容 |
-| :--- | :--- | :--- |
-| 成员 A | 待填写 | 数据体检、特征工程、传感器异常修复、文档整理 |
-| 成员 B | 待填写 | TimeXer 架构实现、超参数调优、W&B 实验跟踪 |
-| 成员 C | 待填写 | 基线模型对比（LightGBM/FT-Transformer）、消融实验、答辩 PPT |
+| 成员 |  主要负责内容 |
+| :--- |  :--- |
+| 成员 A |  数据体检、特征工程、传感器异常修复、文档整理 |
+| 成员 B |  TimeXer 架构实现、超参数调优、W&B 实验跟踪 |
+| 成员 C |  基线模型对比（LightGBM/FT-Transformer）、消融实验、答辩 PPT |
 
 ---
 
