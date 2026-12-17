@@ -1,0 +1,35 @@
+seed: 42
+
+data:
+  data_dir: "./bike_course"
+  val_ratio: 0.15
+  seq_len: 168                  # 7天 × 24小时
+  patch_len: 24                 # 1天 = 1个Patch，共7个内生Patch Token
+  repair_sensors: true          # 修复 2011/3/10 湿度0值 与 2012/8/17 体感温度异常
+  hist_mask_drop: 0.20          # 训练时随机屏蔽20%已知历史观测（防过拟合+对齐测试缺口）
+
+model:
+  d_model: 64                   # 从 128 降至 64
+  d_ff: 128                     # 2 × d_model
+  n_heads: 4                    # 每头 16 维
+  e_layers: 2                   # 从 3 层降至 2 层（总参数量 115,905）
+  dropout: 0.25                 # 提高正则化强度
+
+train:
+  epochs: 60
+  batch_size: 128
+  lr: 0.0008
+  weight_decay: 0.005           # 强权重衰减防止记忆噪声
+  grad_clip: 1.0
+  patience: 10
+  save_dir: "./checkpoints"
+
+wandb:
+  enabled: true
+  mode: "offline"                # 可选: "online" / "offline" / "disabled"
+  project: "timexer-bike-demand"
+  entity: ""                    # 留空则使用默认个人账号，团队协作可填团队名
+  run_name: ""                  # 留空则自动按层数/维度/窗口命名，便于对比实验
+  tags: ["timexer", "compact"]
+  watch_log_freq: 46            # batch_size=128 时每轮 92 个 batch，约每轮记录 2 次参数与梯度
+  log_model: false              # 设为 true 会将最优权重与预处理器上传为 Artifact
