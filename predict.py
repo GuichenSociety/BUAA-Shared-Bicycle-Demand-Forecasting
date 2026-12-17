@@ -7,8 +7,8 @@ import pandas as pd
 import torch
 
 from utils.seed import seed_everything, get_logger
-from utils.metrics import recursive_rollout
-from dataset.features import build_exog_features
+from utils.metrics import recursive_rollout_masked
+from dataset.features import build_hourly_grid
 from models.timexer import TimeXer
 
 
@@ -27,28 +27,20 @@ def main(cfg_path: str, out_path: str):
     test_df = pd.read_csv(os.path.join(data_dir, "test.csv"))
     sample_sub = pd.read_csv(os.path.join(data_dir, "sample_submission.csv"))
 
-    train_df["is_test"] = 0
-    test_df["is_test"] = 1
-    test_df["count"] = np.nan
+    # 2. 检查训练产物并加载预处理器，按真实时间戳重建 1 小时等间隔网格
+    prep_path = os.path.join(save_dir, "bike_preprocessor.pkl")
+    ckpt_path = os.path.join(save_dir, "timexer_best.pt")
+    assert os.path.exists(prep_path), f"找不到预处理器文件：{prep_path}，请先运行最新版 train.py"
+    assert os.path.exists(ckpt_path), f"找不到模型权重文件：{ckpt_path}，请先运行最新版 train.py"
 
-    # 2. 合并并按时间严格排序（自动兼容连续测试集与穿插测试集）
-    full_df = pd.concat([train_df, test_df], ignore_index=True)
-    full_df = full_df.sort_values(["date", "hour"]).reset_index(drop=True)
-    full_feat = build_exog_features(full_df)
+    preprocessor = joblib.load(prep_path)
+    grid_proc, exog_grid, _, y_hist_norm, obs_mask, test_indices = build_hourly_grid(
+        known_df=train_df,
+        query_df=test_df,
+        preprocessor=preprocessor,
+    )
 
-    # 3. 加载训练阶段保存的标准化器
-    preprocessor = joblib.load(os.path.join(save_dir, "exog_preprocessor.pkl"))
-    exog_all = preprocessor.transform(full_feat)
-
-    # 构造递推缓冲区：训练集填入真实 log1p(count)，测试集为 NaN
-    y_log_buffer = np.where(
-        full_df["is_test"].values == 0,
-        np.log1p(full_df["count"].fillna(0.0).values),
-        np.nan,
-    ).astype(np.float32)
-    test_indices = np.where(full_df["is_test"].values == 1)[0]
-
-    # 4. 加载最优 TimeXer 模型
+    # 3. 加载最优 TimeXer 权重
     model = TimeXer(
         seq_len=cfg["data"]["seq_len"],
         patch_len=cfg["data"]["patch_len"],
@@ -58,24 +50,31 @@ def main(cfg_path: str, out_path: str):
         e_layers=cfg["model"]["e_layers"],
         dropout=cfg["model"]["dropout"],
     ).to(device)
-    model.load_state_dict(torch.load(os.path.join(save_dir, "timexer_best.pt"), map_location=device))
+    # 若 PyTorch 版本较老报 weights_only 参数错误，去掉 weights_only=True 即可
+    state_dict = torch.load(ckpt_path, map_location=device, weights_only=True)
+    model.load_state_dict(state_dict)
 
-    # 5. 执行无泄露递推预测
-    logger.info(f"Running recursive inference on {len(test_indices)} test samples...")
-    test_preds = recursive_rollout(
+    # 4. 带掩码的无泄露递推推理
+    logger.info(f"Running masked recursive inference on {len(test_indices)} test samples...")
+    test_preds = recursive_rollout_masked(
         model=model,
-        exog_all=exog_all,
-        y_log_buffer=y_log_buffer,
+        exog_grid=exog_grid,
+        y_hist_norm_buf=y_hist_norm,
+        obs_mask_buf=obs_mask,
         target_indices=test_indices,
         seq_len=cfg["data"]["seq_len"],
+        y_mean=preprocessor.y_mean,
+        y_std=preprocessor.y_std,
         device=device,
     )
 
-    # 6. 按 sample_submission.csv 的 id 顺序对齐并校验
+    # 5. 将 float 型 id 还原为 sample_submission 原始整数类型，并严格对齐顺序
+    test_ids = grid_proc.loc[test_indices, "id"].astype(sample_sub["id"].dtype).values
     pred_map = pd.DataFrame({
-        "id": full_df.loc[test_indices, "id"].values,
+        "id": test_ids,
         "count": np.round(test_preds, 3),
     })
+    assert pred_map["id"].nunique() == len(sample_sub), "测试集预测 ID 存在重复或缺失！"
     sub = sample_sub[["id"]].merge(pred_map, on="id", how="left")
 
     assert len(sub) == len(sample_sub), "提交行数与 sample_submission 不一致！"
@@ -84,7 +83,12 @@ def main(cfg_path: str, out_path: str):
     assert (sub["count"].values >= 0).all(), "存在负数预测值！"
 
     sub.to_csv(out_path, index=False, encoding="utf-8")
-    logger.info(f"Saved validated submission to {out_path} | mean={sub['count'].mean():.2f}, max={sub['count'].max():.2f}")
+    vals = sub["count"].values
+    logger.info(
+        f"Saved validated submission to {out_path} | rows={len(sub)}, "
+        f"min={vals.min():.2f}, median={np.median(vals):.2f}, mean={vals.mean():.2f}, "
+        f"p95={np.percentile(vals, 95):.2f}, max={vals.max():.2f}"
+    )
 
 
 if __name__ == "__main__":
